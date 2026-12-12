@@ -1,4 +1,4 @@
-name: Build Hotd0gFilzaGlass (iOS 26)
+name: Build Hotd0gFilzaGlass with XcodeGen (iOS 26)
 
 on:
   push:
@@ -18,13 +18,21 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install and run XcodeGen
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate --spec project.yml
+          ls -la
+
       - name: Select Xcode version
         run: |
+          set -euo pipefail
           sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
@@ -35,25 +43,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          PROJECT_PATH="$(find . -maxdepth 2 -name '*.xcodeproj' | head -n 1)"
-          if [ -z "$PROJECT_PATH" ]; then
-            echo "No .xcodeproj found"
-            exit 1
-          fi
-
-          SCHEME_NAME="$(xcodebuild -list -json -project "$PROJECT_PATH" | python3 -c '
-          import sys, json
-          data = json.load(sys.stdin)
-          schemes = data.get("project", {}).get("schemes", [])
-          print(schemes[0] if schemes else "")
-          ')"
-
-          if [ -z "$SCHEME_NAME" ]; then
-            echo "No scheme found in $PROJECT_PATH"
-            exit 1
-          fi
-
-          echo "Project: $PROJECT_PATH | Scheme: $SCHEME_NAME"
+          PROJECT_PATH="Hotd0gFilzaGlass.xcodeproj"
+          SCHEME_NAME="Hotd0gFilzaGlass"
 
           xcodebuild archive \
             -project "$PROJECT_PATH" \
