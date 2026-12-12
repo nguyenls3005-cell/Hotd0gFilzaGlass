@@ -362,7 +362,7 @@ struct FilzaBrowserView: View {
     }
 
     private func create(kind: NewItemKind) {
-        let res: Result<String, String>
+        let res: Result<String, ShimError>
         switch kind {
         case .file:
             res = bridge.createFile(in: activePath, name: newItemName, initialContent: newItemInitialText)
@@ -372,8 +372,8 @@ struct FilzaBrowserView: View {
         switch res {
         case .success:
             load(path: activePath)
-        case .failure(let msg):
-            alertMessage = msg
+        case .failure(let err):
+            alertMessage = err.localizedDescription
             showAlert = true
         }
     }
@@ -382,8 +382,8 @@ struct FilzaBrowserView: View {
         switch bridge.deleteItem(at: item.path) {
         case .success:
             load(path: activePath)
-        case .failure(let msg):
-            alertMessage = msg
+        case .failure(let err):
+            alertMessage = err.localizedDescription
             showAlert = true
         }
     }
