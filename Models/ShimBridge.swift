@@ -1,6 +1,22 @@
 import Foundation
 import Combine
 
+enum ShimError: LocalizedError {
+    case invalidName(String)
+    case readFailed(Int)
+    case writeFailed(String)
+    case deleteFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidName(let msg): return msg
+        case .readFailed(let code): return "Read failed (errno=\(code))"
+        case .writeFailed(let msg): return msg
+        case .deleteFailed(let msg): return msg
+        }
+    }
+}
+
 struct FileItem: Identifiable, Hashable {
     let id: String
     let name: String
@@ -69,6 +85,10 @@ final class ShimBridge: ObservableObject {
         }
     }
 
+    private func asDict(_ raw: Any?) -> [AnyHashable: Any] {
+        raw as? [AnyHashable: Any] ?? [:]
+    }
+
     func normalizePath(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "/private/var/mobile/Library" }
@@ -81,7 +101,7 @@ final class ShimBridge: ObservableObject {
 
     func ensureConnected() {
         if connected { return }
-        let res = hd_connect() as? [AnyHashable: Any] ?? [:]
+        let res = asDict(hd_connect())
         connected = res["ok"] as? Bool ?? false
         controlSummary = res["control"] as? String ?? (connected ? "ok" : "failed")
     }
@@ -91,13 +111,13 @@ final class ShimBridge: ObservableObject {
         ensureConnected()
         let target = normalizePath(path)
 
-        let fidRes = hd_fid_grant(target) as? [AnyHashable: Any] ?? [:]
+        let fidRes = asDict(hd_fid_grant(target))
         var resolved = (fidRes["resolved"] as? String) ?? ""
         var granted = fidRes["ok"] as? Bool ?? false
         var route = "fid="
 
         if resolved.isEmpty || !granted {
-            let directRes = hd_grant(target) as? [AnyHashable: Any] ?? [:]
+            let directRes = asDict(hd_grant(target))
             if let rPath = directRes["resolvedPath"] as? String, !rPath.isEmpty {
                 resolved = normalizePath(rPath)
             }
@@ -117,7 +137,7 @@ final class ShimBridge: ObservableObject {
 
     func grantAndList(path: String) -> (resolvedPath: String, items: [FileItem], statusText: String) {
         let g = grantAccess(for: path)
-        let listRes = hd_list(g.resolvedPath) as? [AnyHashable: Any] ?? [:]
+        let listRes = asDict(hd_list(g.resolvedPath))
         let listOk = listRes["ok"] as? Bool ?? false
         let rawList = listRes["entries"] as? [[AnyHashable: Any]] ?? []
         let items = rawList.map(FileItem.init)
@@ -130,7 +150,7 @@ final class ShimBridge: ObservableObject {
 
     func readChunk(path: String, offset: UInt64, maxBytes: UInt64) -> (data: Data, totalSize: UInt64, errno: Int?) {
         let target = normalizePath(path)
-        let res = hd_read(target, offset, maxBytes) as? [AnyHashable: Any] ?? [:]
+        let res = asDict(hd_read(target, offset, maxBytes))
         let total = (res["size"] as? NSNumber)?.uint64Value ?? 0
         if res["ok"] as? Bool == true, let data = res["data"] as? Data {
             return (data, total, nil)
@@ -142,15 +162,15 @@ final class ShimBridge: ObservableObject {
     func readEntireFile(path: String, maxCap: UInt64 = 1_048_576) -> (data: Data, totalSize: UInt64, error: String?) {
         let first = readChunk(path: path, offset: 0, maxBytes: maxCap)
         if let code = first.errno {
-            return (Data(), first.totalSize, "Read failed (errno=\(code))")
+            return (Data(), first.totalSize, ShimError.readFailed(code).errorDescription)
         }
         return (first.data, first.totalSize, nil)
     }
 
-    func createFile(in directory: String, name: String, initialContent: String = "") -> Result<String, String> {
+    func createFile(in directory: String, name: String, initialContent: String = "") -> Result<String, ShimError> {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty, !cleanName.contains("/") else {
-            return .failure("Enter a valid file name without slashes.")
+            return .failure(.invalidName("Enter a valid file name without slashes."))
         }
         let g = grantAccess(for: directory)
         let fullPath = (g.resolvedPath as NSString).appendingPathComponent(cleanName)
@@ -162,14 +182,14 @@ final class ShimBridge: ObservableObject {
         } catch {
             let msg = "Create file failed: \(error.localizedDescription)"
             logs.append("[file] \(msg)")
-            return .failure(msg)
+            return .failure(.writeFailed(msg))
         }
     }
 
-    func createFolder(in directory: String, name: String) -> Result<String, String> {
+    func createFolder(in directory: String, name: String) -> Result<String, ShimError> {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty, !cleanName.contains("/") else {
-            return .failure("Enter a valid folder name without slashes.")
+            return .failure(.invalidName("Enter a valid folder name without slashes."))
         }
         let g = grantAccess(for: directory)
         let fullPath = (g.resolvedPath as NSString).appendingPathComponent(cleanName)
@@ -180,11 +200,11 @@ final class ShimBridge: ObservableObject {
         } catch {
             let msg = "Create folder failed: \(error.localizedDescription)"
             logs.append("[dir] \(msg)")
-            return .failure(msg)
+            return .failure(.writeFailed(msg))
         }
     }
 
-    func saveFileContent(path: String, content: String) -> Result<Int, String> {
+    func saveFileContent(path: String, content: String) -> Result<Int, ShimError> {
         let target = normalizePath(path)
         let parent = (target as NSString).deletingLastPathComponent
         _ = grantAccess(for: parent)
@@ -196,11 +216,11 @@ final class ShimBridge: ObservableObject {
         } catch {
             let msg = "Save failed: \(error.localizedDescription)"
             logs.append("[save] \(msg)")
-            return .failure(msg)
+            return .failure(.writeFailed(msg))
         }
     }
 
-    func deleteItem(at path: String) -> Result<Void, String> {
+    func deleteItem(at path: String) -> Result<Void, ShimError> {
         let target = normalizePath(path)
         let parent = (target as NSString).deletingLastPathComponent
         _ = grantAccess(for: parent)
@@ -211,12 +231,12 @@ final class ShimBridge: ObservableObject {
         } catch {
             let msg = "Delete failed: \(error.localizedDescription)"
             logs.append("[delete] \(msg)")
-            return .failure(msg)
+            return .failure(.deleteFailed(msg))
         }
     }
 
     func refreshIdentity() {
-        let idRes = hd_identity() as? [AnyHashable: Any] ?? [:]
+        let idRes = asDict(hd_identity())
         let bundle = idRes["bundleID"] as? String ?? "?"
         let os = idRes["os"] as? String ?? "?"
         let build = idRes["build"] as? String ?? "?"
