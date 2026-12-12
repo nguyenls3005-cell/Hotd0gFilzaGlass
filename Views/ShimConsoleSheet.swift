@@ -24,20 +24,16 @@ struct ShimConsoleSheet: View {
                     }
                 }
             }
-            .navigationTitle("hotd0g Log")
+            .navigationTitle("Console Log")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Clear") {
-                        bridge.logs.removeAll()
-                    }
-                    .buttonStyle(.glass)
+                    Button("Clear") { bridge.logs.removeAll() }
+                        .buttonStyle(.glass)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        dismiss()
-                    }
-                    .buttonStyle(.glassProminent)
+                    Button("Done") { dismiss() }
+                        .buttonStyle(.glassProminent)
                 }
             }
         }
