@@ -1,4 +1,4 @@
-name: Build Hotd0gFilzaGlass with XcodeGen (iOS 26)
+name: Build Hotd0gFilzaGlass (XcodeGen + iOS 26)
 
 on:
   push:
@@ -17,25 +17,98 @@ on:
           - Debug
 
 jobs:
-  build-ipa:
-    runs-on: macos-15
+  build:
+    runs-on: macos-26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install and run XcodeGen
+      - name: Select Xcode 26 and verify SDKs
+        run: |
+          set -euo pipefail
+          if [ -d "/Applications/Xcode_26.6.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          elif [ -d "/Applications/Xcode_26.5.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_26.5.app/Contents/Developer
+          elif [ -d "/Applications/Xcode.app" ]; then
+            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Locate source directory and generate project with XcodeGen
         run: |
           set -euo pipefail
           brew install xcodegen
-          xcodegen generate --spec project.yml
-          ls -la
 
-      - name: Select Xcode version
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          SHIM_H="$(find . -maxdepth 5 -name 'Hotd0gShim.h' -not -path './.git/*' | head -n 1)"
+          if [ -z "$SHIM_H" ]; then
+            echo "ERROR: Hotd0gShim.h not found in repository"
+            find . -maxdepth 4 -not -path './.git*'
+            exit 1
+          fi
+
+          BRIDGE_DIR="$(dirname "$SHIM_H")"
+          BRIDGE_DIR="${BRIDGE_DIR#./}"
+          PARENT_DIR="$(dirname "$BRIDGE_DIR")"
+          PARENT_DIR="${PARENT_DIR#./}"
+
+          if [ "$(basename "$BRIDGE_DIR")" = "Bridge" ] && [ -n "$PARENT_DIR" ] && [ "$PARENT_DIR" != "." ]; then
+            SRC_PATH="$PARENT_DIR"
+            BRIDGE_HEADER="$PARENT_DIR/Bridge/Hotd0gFilzaGlass-Bridging-Header.h"
+          elif [ "$(basename "$BRIDGE_DIR")" = "Bridge" ]; then
+            SRC_PATH="."
+            BRIDGE_HEADER="Bridge/Hotd0gFilzaGlass-Bridging-Header.h"
+          else
+            SRC_PATH="$BRIDGE_DIR"
+            BRIDGE_HEADER="$BRIDGE_DIR/Hotd0gFilzaGlass-Bridging-Header.h"
+          fi
+
+          echo "SRC_PATH=$SRC_PATH"
+          echo "BRIDGE_HEADER=$BRIDGE_HEADER"
+          echo "SRC_PATH=$SRC_PATH" >> "$GITHUB_ENV"
+          echo "BRIDGE_HEADER=$BRIDGE_HEADER" >> "$GITHUB_ENV"
+
+          cat > project.yml <<EOF
+name: Hotd0gFilzaGlass
+options:
+  bundleIdPrefix: com.hotd0g
+  deploymentTarget:
+    iOS: "26.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    SWIFT_VERSION: "6.0"
+    CLANG_ENABLE_MODULES: "YES"
+
+targets:
+  Hotd0gFilzaGlass:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: ${SRC_PATH}
+        excludes:
+          - "**/.DS_Store"
+          - ".github/**"
+          - "*.xcodeproj/**"
+          - "*.xcarchive/**"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hotd0g.filzaglass
+        SWIFT_OBJC_BRIDGING_HEADER: ${BRIDGE_HEADER}
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: "YES"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+EOF
+
+          xcodegen generate --spec project.yml
+          test -d Hotd0gFilzaGlass.xcodeproj
 
       - name: Build and archive unsigned iOS app
         env:
@@ -43,12 +116,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          PROJECT_PATH="Hotd0gFilzaGlass.xcodeproj"
-          SCHEME_NAME="Hotd0gFilzaGlass"
-
           xcodebuild archive \
-            -project "$PROJECT_PATH" \
-            -scheme "$SCHEME_NAME" \
+            -project Hotd0gFilzaGlass.xcodeproj \
+            -scheme Hotd0gFilzaGlass \
             -sdk iphoneos \
             -configuration "$CONFIGURATION" \
             -archivePath "$RUNNER_TEMP/Hotd0gFilzaGlass.xcarchive" \
@@ -57,7 +127,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             IPHONEOS_DEPLOYMENT_TARGET=26.0 \
-            SWIFT_OBJC_BRIDGING_HEADER="Hotd0gBrowser/Bridge/Hotd0gFilzaGlass-Bridging-Header.h"
+            SWIFT_OBJC_BRIDGING_HEADER="$BRIDGE_HEADER"
 
       - name: Package unsigned IPA
         run: |
@@ -65,7 +135,7 @@ jobs:
 
           APP_PATH="$(find "$RUNNER_TEMP/Hotd0gFilzaGlass.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)"
           if [ -z "$APP_PATH" ]; then
-            echo "No .app produced in archive"
+            echo "ERROR: No .app produced in archive"
             exit 1
           fi
 
