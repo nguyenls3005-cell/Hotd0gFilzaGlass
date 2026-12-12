@@ -11,6 +11,8 @@ struct FileDetailView: View {
     @State private var isEditing = false
     @State private var statusMessage = ""
     @State private var errorMessage = ""
+    @State private var shareURL: URL? = nil
+    @State private var showShareSheet = false
 
     enum ViewMode: String, CaseIterable {
         case text = "Text"
@@ -76,20 +78,31 @@ struct FileDetailView: View {
                     }
                     .buttonStyle(.glass)
                 } else {
+                    Button {
+                        switch bridge.exportItemToTemp(item: item) {
+                        case .success(let url):
+                            shareURL = url
+                            showShareSheet = true
+                        case .failure(let err):
+                            statusMessage = err.localizedDescription
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.glass)
+
                     Button("Edit") {
                         editableText = String(decoding: rawBytes, as: UTF8.self)
                         viewMode = .text
                         isEditing = true
                     }
                     .buttonStyle(.glass)
-
-                    Button {
-                        loadFile()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.glass)
                 }
+            }
+        }
+        .sheet(isPresented: $showShareSheet) {
+            if let url = shareURL {
+                ShareActivityView(activityItems: [url])
             }
         }
         .onAppear {
