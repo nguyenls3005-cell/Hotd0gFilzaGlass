@@ -2,19 +2,38 @@ import Foundation
 import Combine
 
 enum ShimError: LocalizedError {
-    case invalidName(String)
+    case invalidPath(String)
     case readFailed(Int)
-    case writeFailed(String)
+    case transferFailed(String)
     case deleteFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .invalidName(let msg): return msg
+        case .invalidPath(let msg): return msg
         case .readFailed(let code): return "Read failed (errno=\(code))"
-        case .writeFailed(let msg): return msg
+        case .transferFailed(let msg): return msg
         case .deleteFailed(let msg): return msg
         }
     }
+}
+
+enum ClipboardOperation: Equatable {
+    case copy
+    case move
+}
+
+struct ClipboardItem: Equatable {
+    let sourcePath: String
+    let name: String
+    let operation: ClipboardOperation
+}
+
+struct AccessibleRoot: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let path: String
+    let iconName: String
 }
 
 struct FileItem: Identifiable, Hashable {
@@ -29,6 +48,7 @@ struct FileItem: Identifiable, Hashable {
     let modeString: String
     let uid: UInt32
     let gid: UInt32
+    let mtime: TimeInterval
     let readable: Bool
     let writable: Bool
 
@@ -37,7 +57,9 @@ struct FileItem: Identifiable, Hashable {
     }
 
     var systemIcon: String {
-        if opensAsFolder { return "folder.fill" }
+        if opensAsFolder {
+            return isLink ? "arrow.up.forward.folder.fill" : "folder.fill"
+        }
         let ext = (name as NSString).pathExtension.lowercased()
         switch ext {
         case "plist": return "list.bullet.rectangle.portrait"
@@ -45,6 +67,7 @@ struct FileItem: Identifiable, Hashable {
         case "db", "sqlite", "sqlite3": return "cylinder"
         case "log", "txt", "md", "sh", "conf", "cfg": return "doc.text"
         case "png", "jpg", "jpeg", "webp", "heic": return "photo"
+        case "ipa", "zip", "deb", "tar", "gz": return "archivebox"
         default: return "doc"
         }
     }
@@ -62,6 +85,7 @@ struct FileItem: Identifiable, Hashable {
         self.modeString = dict["modeString"] as? String ?? "?????????"
         self.uid = (dict["uid"] as? NSNumber)?.uint32Value ?? 0
         self.gid = (dict["gid"] as? NSNumber)?.uint32Value ?? 0
+        self.mtime = (dict["mtime"] as? NSNumber)?.doubleValue ?? 0
         self.readable = dict["readable"] as? Bool ?? false
         self.writable = dict["writable"] as? Bool ?? false
     }
@@ -75,6 +99,47 @@ final class ShimBridge: ObservableObject {
     @Published var controlSummary = "disconnected"
     @Published var logs: [String] = []
     @Published var identityInfo = ""
+    @Published var clipboard: ClipboardItem? = nil
+
+    private var connectionAttempted = false
+
+    static let accessibleRoots: [AccessibleRoot] = [
+        AccessibleRoot(
+            id: "mg",
+            title: "MobileGestalt Cache",
+            subtitle: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches",
+            path: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches",
+            iconName: "cpu"
+        ),
+        AccessibleRoot(
+            id: "profiles",
+            title: "ConfigurationProfiles",
+            subtitle: "/private/var/mobile/Library/ConfigurationProfiles",
+            path: "/private/var/mobile/Library/ConfigurationProfiles",
+            iconName: "doc.badge.gearshape"
+        ),
+        AccessibleRoot(
+            id: "appgroups",
+            title: "AppGroup Containers",
+            subtitle: "/private/var/mobile/Containers/Shared/AppGroup",
+            path: "/private/var/mobile/Containers/Shared/AppGroup",
+            iconName: "square.grid.2x2"
+        ),
+        AccessibleRoot(
+            id: "systemdata",
+            title: "System Data",
+            subtitle: "/private/var/mobile/Library",
+            path: "/private/var/mobile/Library",
+            iconName: "externaldrive"
+        ),
+        AccessibleRoot(
+            id: "docs",
+            title: "My Documents",
+            subtitle: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path ?? "/var/mobile/Containers/Data/Application",
+            path: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path ?? "/private/var/mobile/Library",
+            iconName: "folder"
+        )
+    ]
 
     private init() {
         hd_set_logger { [weak self] line in
@@ -99,8 +164,9 @@ final class ShimBridge: ObservableObject {
         return withLeadingSlash
     }
 
-    func ensureConnected() {
-        if connected { return }
+    func ensureConnectedOnce() {
+        guard !connectionAttempted else { return }
+        connectionAttempted = true
         let res = asDict(hd_connect())
         connected = res["ok"] as? Bool ?? false
         controlSummary = res["control"] as? String ?? (connected ? "ok" : "failed")
@@ -108,31 +174,39 @@ final class ShimBridge: ObservableObject {
 
     @discardableResult
     func grantAccess(for path: String) -> (granted: Bool, resolvedPath: String, route: String) {
-        ensureConnected()
+        ensureConnectedOnce()
         let target = normalizePath(path)
 
+        // Fast direct check first so already-readable directories never stall.
+        let directStatus = asDict(hd_status(target))
+        if (directStatus["listable"] as? Bool == true) || (directStatus["readable"] as? Bool == true) {
+            return (true, target, "direct")
+        }
+
+        // Route 1: LocalStorage fid= grant
         let fidRes = asDict(hd_fid_grant(target))
-        var resolved = (fidRes["resolved"] as? String) ?? ""
-        var granted = fidRes["ok"] as? Bool ?? false
-        var route = "fid="
-
-        if resolved.isEmpty || !granted {
-            let directRes = asDict(hd_grant(target))
-            if let rPath = directRes["resolvedPath"] as? String, !rPath.isEmpty {
-                resolved = normalizePath(rPath)
-            }
-            if directRes["ok"] as? Bool == true {
-                granted = true
-                route = "bookmark"
-            }
-        } else {
-            resolved = normalizePath(resolved)
+        if fidRes["ok"] as? Bool == true {
+            let resolved = normalizePath((fidRes["resolved"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? target)
+            return (true, resolved, "fid=")
         }
 
-        if resolved.isEmpty {
-            resolved = target
+        // Route 2: PhotosFileProvider traversal for Media / Containers
+        if target.hasPrefix("/private/var/mobile/Media") || target.hasPrefix("/private/var/mobile/Containers") {
+            let photosRes = asDict(hd_photos_grant(target))
+            if photosRes["ok"] as? Bool == true {
+                let resolved = normalizePath((photosRes["url"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? target)
+                return (true, resolved, "photos")
+            }
         }
-        return (granted, resolved, route)
+
+        // Route 3: VoiceShortcuts bookmark scope grant
+        let bmRes = asDict(hd_grant(target))
+        if bmRes["ok"] as? Bool == true {
+            let resolved = normalizePath((bmRes["resolvedPath"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? target)
+            return (true, resolved, "bookmark")
+        }
+
+        return (false, target, "none")
     }
 
     func grantAndList(path: String) -> (resolvedPath: String, items: [FileItem], statusText: String) {
@@ -159,7 +233,7 @@ final class ShimBridge: ObservableObject {
         return (Data(), total, code)
     }
 
-    func readEntireFile(path: String, maxCap: UInt64 = 1_048_576) -> (data: Data, totalSize: UInt64, error: String?) {
+    func readEntireFile(path: String, maxCap: UInt64 = 2_097_152) -> (data: Data, totalSize: UInt64, error: String?) {
         let first = readChunk(path: path, offset: 0, maxBytes: maxCap)
         if let code = first.errno {
             return (Data(), first.totalSize, ShimError.readFailed(code).errorDescription)
@@ -167,40 +241,114 @@ final class ShimBridge: ObservableObject {
         return (first.data, first.totalSize, nil)
     }
 
-    func createFile(in directory: String, name: String, initialContent: String = "") -> Result<String, ShimError> {
-        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanName.isEmpty, !cleanName.contains("/") else {
-            return .failure(.invalidName("Enter a valid file name without slashes."))
+    func stageClipboard(item: FileItem, operation: ClipboardOperation) {
+        clipboard = ClipboardItem(sourcePath: normalizePath(item.path), name: item.name, operation: operation)
+        logs.append("[clipboard] \(operation == .copy ? "copy" : "move") <- \(item.path)")
+    }
+
+    func pasteClipboard(into destinationDir: String) -> Result<String, ShimError> {
+        guard let clip = clipboard else {
+            return .failure(.invalidPath("Clipboard is empty."))
         }
-        let g = grantAccess(for: directory)
-        let fullPath = (g.resolvedPath as NSString).appendingPathComponent(cleanName)
-        let data = Data(initialContent.utf8)
+        let destGrant = grantAccess(for: destinationDir)
+        let destURL = URL(fileURLWithPath: destGrant.resolvedPath).appendingPathComponent(clip.name)
+        let srcURL = URL(fileURLWithPath: clip.sourcePath)
+        _ = grantAccess(for: (clip.sourcePath as NSString).deletingLastPathComponent)
+
+        let fm = FileManager.default
         do {
-            try data.write(to: URL(fileURLWithPath: fullPath), options: .atomic)
-            logs.append("[file] created \(fullPath) (\(data.count) B)")
-            return .success(fullPath)
+            if fm.fileExists(atPath: destURL.path) {
+                try fm.removeItem(at: destURL)
+            }
+            switch clip.operation {
+            case .copy:
+                try fm.copyItem(at: srcURL, to: destURL)
+                logs.append("[copy] \(srcURL.path) -> \(destURL.path)")
+            case .move:
+                try fm.moveItem(at: srcURL, to: destURL)
+                clipboard = nil
+                logs.append("[move] \(srcURL.path) -> \(destURL.path)")
+            }
+            return .success(destURL.path)
         } catch {
-            let msg = "Create file failed: \(error.localizedDescription)"
-            logs.append("[file] \(msg)")
-            return .failure(.writeFailed(msg))
+            let msg = "Paste failed: \(error.localizedDescription)"
+            logs.append("[clipboard] \(msg)")
+            return .failure(.transferFailed(msg))
         }
     }
 
-    func createFolder(in directory: String, name: String) -> Result<String, ShimError> {
-        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanName.isEmpty, !cleanName.contains("/") else {
-            return .failure(.invalidName("Enter a valid folder name without slashes."))
+    func importExternalFile(from pickedURL: URL, into destinationDir: String) -> Result<String, ShimError> {
+        let accessed = pickedURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                pickedURL.stopAccessingSecurityScopedResource()
+            }
         }
-        let g = grantAccess(for: directory)
-        let fullPath = (g.resolvedPath as NSString).appendingPathComponent(cleanName)
+
+        let destGrant = grantAccess(for: destinationDir)
+        let fileName = pickedURL.lastPathComponent.isEmpty ? "imported_file" : pickedURL.lastPathComponent
+        let targetURL = URL(fileURLWithPath: destGrant.resolvedPath).appendingPathComponent(fileName)
+
         do {
-            try FileManager.default.createDirectory(atPath: fullPath, withIntermediateDirectories: false)
-            logs.append("[dir] created \(fullPath)")
-            return .success(fullPath)
+            let data = try Data(contentsOf: pickedURL)
+            if FileManager.default.fileExists(atPath: targetURL.path) {
+                try FileManager.default.removeItem(at: targetURL)
+            }
+            try data.write(to: targetURL, options: .atomic)
+            logs.append("[import] \(pickedURL.lastPathComponent) -> \(targetURL.path) (\(data.count) B)")
+            return .success(targetURL.path)
         } catch {
-            let msg = "Create folder failed: \(error.localizedDescription)"
-            logs.append("[dir] \(msg)")
-            return .failure(.writeFailed(msg))
+            let msg = "Import failed: \(error.localizedDescription)"
+            logs.append("[import] \(msg)")
+            return .failure(.transferFailed(msg))
+        }
+    }
+
+    func exportItemToTemp(item: FileItem) -> Result<URL, ShimError> {
+        let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("FilzaExport", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+            let destURL = exportDir.appendingPathComponent(item.name)
+            if FileManager.default.fileExists(atPath: destURL.path) {
+                try FileManager.default.removeItem(at: destURL)
+            }
+
+            if item.opensAsFolder {
+                let g = grantAccess(for: item.path)
+                try FileManager.default.copyItem(atPath: g.resolvedPath, toPath: destURL.path)
+            } else {
+                let read = readEntireFile(path: item.path, maxCap: 16_777_216)
+                if let err = read.error {
+                    return .failure(.transferFailed(err))
+                }
+                try read.data.write(to: destURL, options: .atomic)
+            }
+            logs.append("[export] staged \(destURL.path)")
+            return .success(destURL)
+        } catch {
+            let msg = "Export failed: \(error.localizedDescription)"
+            logs.append("[export] \(msg)")
+            return .failure(.transferFailed(msg))
+        }
+    }
+
+    func renameItem(item: FileItem, newName: String) -> Result<String, ShimError> {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !clean.contains("/") else {
+            return .failure(.invalidPath("Enter a valid name without slashes."))
+        }
+        let parent = (normalizePath(item.path) as NSString).deletingLastPathComponent
+        _ = grantAccess(for: parent)
+        let srcURL = URL(fileURLWithPath: normalizePath(item.path))
+        let dstURL = URL(fileURLWithPath: parent).appendingPathComponent(clean)
+        do {
+            try FileManager.default.moveItem(at: srcURL, to: dstURL)
+            logs.append("[rename] \(srcURL.lastPathComponent) -> \(clean)")
+            return .success(dstURL.path)
+        } catch {
+            let msg = "Rename failed: \(error.localizedDescription)"
+            logs.append("[rename] \(msg)")
+            return .failure(.transferFailed(msg))
         }
     }
 
@@ -216,7 +364,7 @@ final class ShimBridge: ObservableObject {
         } catch {
             let msg = "Save failed: \(error.localizedDescription)"
             logs.append("[save] \(msg)")
-            return .failure(.writeFailed(msg))
+            return .failure(.transferFailed(msg))
         }
     }
 
