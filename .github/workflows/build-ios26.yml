@@ -1,0 +1,101 @@
+name: Build Hotd0gFilzaGlass (iOS 26)
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "**" ]
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Build configuration"
+        required: true
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode version
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build and archive unsigned iOS app
+        env:
+          CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
+        run: |
+          set -euo pipefail
+
+          PROJECT_PATH="$(find . -maxdepth 2 -name '*.xcodeproj' | head -n 1)"
+          if [ -z "$PROJECT_PATH" ]; then
+            echo "No .xcodeproj found"
+            exit 1
+          fi
+
+          SCHEME_NAME="$(xcodebuild -list -json -project "$PROJECT_PATH" | python3 -c '
+          import sys, json
+          data = json.load(sys.stdin)
+          schemes = data.get("project", {}).get("schemes", [])
+          print(schemes[0] if schemes else "")
+          ')"
+
+          if [ -z "$SCHEME_NAME" ]; then
+            echo "No scheme found in $PROJECT_PATH"
+            exit 1
+          fi
+
+          echo "Project: $PROJECT_PATH | Scheme: $SCHEME_NAME"
+
+          xcodebuild archive \
+            -project "$PROJECT_PATH" \
+            -scheme "$SCHEME_NAME" \
+            -sdk iphoneos \
+            -configuration "$CONFIGURATION" \
+            -archivePath "$RUNNER_TEMP/Hotd0gFilzaGlass.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            IPHONEOS_DEPLOYMENT_TARGET=26.0 \
+            SWIFT_OBJC_BRIDGING_HEADER="Hotd0gBrowser/Bridge/Hotd0gFilzaGlass-Bridging-Header.h"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+
+          APP_PATH="$(find "$RUNNER_TEMP/Hotd0gFilzaGlass.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "No .app produced in archive"
+            exit 1
+          fi
+
+          STAGE_DIR="$RUNNER_TEMP/ipa_stage"
+          OUT_DIR="$RUNNER_TEMP/ipa_out"
+          rm -rf "$STAGE_DIR" "$OUT_DIR"
+          mkdir -p "$STAGE_DIR/Payload" "$OUT_DIR"
+
+          cp -R "$APP_PATH" "$STAGE_DIR/Payload/"
+          (
+            cd "$STAGE_DIR"
+            zip -qry "$OUT_DIR/Hotd0gFilzaGlass-unsigned.ipa" Payload
+          )
+
+          ls -lh "$OUT_DIR/Hotd0gFilzaGlass-unsigned.ipa"
+          echo "IPA_PATH=$OUT_DIR/Hotd0gFilzaGlass-unsigned.ipa" >> "$GITHUB_ENV"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hotd0gFilzaGlass-ipa
+          path: ${{ env.IPA_PATH }}
+          if-no-files-found: error
+          retention-days: 14
