@@ -3,7 +3,6 @@ options:
   bundleIdPrefix: com.example
   deploymentTarget:
     iOS: "26.0"
-  xcodeVersion: "26.0"
   generateEmptyDirectories: true
 
 settings:
