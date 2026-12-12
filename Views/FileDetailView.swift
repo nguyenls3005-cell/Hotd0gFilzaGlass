@@ -178,8 +178,8 @@ struct FileDetailView: View {
             isEditing = false
             loadFile()
             statusMessage = "Saved \(written) B"
-        case .failure(let msg):
-            statusMessage = msg
+        case .failure(let err):
+            statusMessage = err.localizedDescription
         }
     }
 }
