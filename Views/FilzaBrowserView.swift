@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct FilzaBrowserView: View {
     @StateObject private var bridge = ShimBridge.shared
@@ -6,385 +7,455 @@ struct FilzaBrowserView: View {
     @State private var pathInput: String
     @State private var activePath: String
     @State private var items: [FileItem] = []
-    @State private var statusBanner = ""
+    @State private var statusLine = ""
     @State private var searchQuery = ""
-    @State private var showConsole = false
-    @State private var showIdentityCard = false
+    @State private var sortField: SortField
+    @State private var ascending: Bool
 
-    @State private var newItemKind: NewItemKind? = nil
-    @State private var newItemName = ""
-    @State private var newItemInitialText = ""
+    @State private var showImporter = false
+    @State private var showConsole = false
+    @State private var shareURL: URL? = nil
+    @State private var showShareSheet = false
+    @State private var infoTarget: FileItem? = nil
+    @State private var renameTarget: FileItem? = nil
+    @State private var renameDraft = ""
     @State private var alertMessage = ""
     @State private var showAlert = false
 
-    enum NewItemKind: Identifiable {
-        case file
-        case folder
-        var id: String { self == .file ? "file" : "folder" }
-    }
-
-    init(startPath: String = "/private/var/mobile/Library") {
+    init(startPath: String = "/private/var/mobile/Library", sortField: SortField = .name, ascending: Bool = true) {
         let clean = startPath.hasPrefix("/var/") ? "/private" + startPath : startPath
         _pathInput = State(initialValue: clean)
         _activePath = State(initialValue: clean)
+        _sortField = State(initialValue: sortField)
+        _ascending = State(initialValue: ascending)
     }
 
-    private var filteredItems: [FileItem] {
-        guard !searchQuery.isEmpty else { return items }
-        return items.filter { $0.name.localizedCaseInsensitiveContains(searchQuery) }
-    }
+    private var sortedAndFilteredItems: [FileItem] {
+        let filtered = searchQuery.isEmpty
+            ? items
+            : items.filter { $0.name.localizedCaseInsensitiveContains(searchQuery) }
 
-    private var pathComponents: [(title: String, fullPath: String)] {
-        let parts = activePath.split(separator: "/").map(String.init)
-        var result: [(String, String)] = [("/", "/")]
-        var running = ""
-        for part in parts {
-            running += "/" + part
-            result.append((part, running))
+        return filtered.sorted { lhs, rhs in
+            if lhs.opensAsFolder != rhs.opensAsFolder {
+                return lhs.opensAsFolder
+            }
+            let cmp: Bool
+            switch sortField {
+            case .name:
+                cmp = lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            case .date:
+                cmp = lhs.mtime < rhs.mtime
+            case .size:
+                cmp = lhs.size < rhs.size
+            }
+            return ascending ? cmp : !cmp
         }
-        return result
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                TextField("var/mobile/Library", text: $pathInput)
+                    .font(.system(.caption, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit { navigateInput() }
+
+                Button("Go") {
+                    navigateInput()
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.small)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 6)
+
+            sortBar
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+
+            if let clip = bridge.clipboard {
+                HStack(spacing: 10) {
+                    Image(systemName: clip.operation == .copy ? "doc.on.doc" : "arrow.right.doc.on.clipboard")
+                        .foregroundStyle(.blue)
+                    Text("\(clip.operation == .copy ? "Copy" : "Move"): \(clip.name)")
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Paste") {
+                        pasteHere()
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.mini)
+
+                    Button("Clear") {
+                        bridge.clipboard = nil
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+            }
+
+            Divider()
+
             List {
-                Section {
-                    HStack(spacing: 8) {
-                        Image(systemName: "folder.badge.magnifyingglass")
-                            .foregroundStyle(.orange)
-                        TextField("var/mobile/Library", text: $pathInput)
-                            .font(.system(.footnote, design: .monospaced))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .onSubmit { navigateToInput() }
-
-                        Button("Go") {
-                            navigateToInput()
-                        }
-                        .buttonStyle(.glassProminent)
-                        .controlSize(.small)
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(Array(pathComponents.enumerated()), id: \.offset) { idx, crumb in
-                                if idx > 0 {
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
-                                }
-                                Button(crumb.title) {
-                                    load(path: crumb.fullPath)
-                                }
-                                .font(.system(.caption, design: .monospaced))
-                                .buttonStyle(.glass)
-                                .controlSize(.mini)
+                if sortedAndFilteredItems.isEmpty {
+                    ContentUnavailableView(
+                        "Empty or Restricted",
+                        systemImage: "folder",
+                        description: Text(statusLine.isEmpty ? "No entries in \(activePath)" : statusLine)
+                    )
+                } else {
+                    ForEach(sortedAndFilteredItems) { item in
+                        if item.opensAsFolder {
+                            NavigationLink(value: item.path) {
+                                filzaRow(item)
                             }
-                        }
-                        .padding(.vertical, 2)
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            quickPathChip("Library", path: "/private/var/mobile/Library")
-                            quickPathChip("Preferences", path: "/private/var/mobile/Library/Preferences")
-                            quickPathChip("Caches", path: "/private/var/mobile/Library/Caches")
-                            quickPathChip("Mobile", path: "/private/var/mobile")
-                        }
-                        .padding(.vertical, 2)
-                    }
-                } header: {
-                    Text("Location")
-                }
-
-                if !statusBanner.isEmpty {
-                    Section {
-                        Text(statusBanner)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                }
-
-                if showIdentityCard && !bridge.identityInfo.isEmpty {
-                    Section("Identity") {
-                        Text(bridge.identityInfo)
-                            .font(.system(.caption2, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                }
-
-                Section {
-                    if filteredItems.isEmpty {
-                        ContentUnavailableView(
-                            "Empty or Restricted",
-                            systemImage: "folder",
-                            description: Text("No entries listed for \(activePath)")
-                        )
-                    } else {
-                        ForEach(filteredItems) { item in
-                            if item.opensAsFolder {
-                                NavigationLink(value: item.path) {
-                                    filzaRow(item)
+                            .contextMenu { itemContextMenu(for: item) }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    deleteEntry(item)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
                                 }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button(role: .destructive) {
-                                        remove(item: item)
-                                    } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
-                                }
-                            } else {
-                                NavigationLink(destination: FileDetailView(item: item)) {
-                                    filzaRow(item)
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button(role: .destructive) {
-                                        remove(item: item)
-                                    } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
+                            }
+                        } else {
+                            NavigationLink(destination: FileDetailView(item: item)) {
+                                filzaRow(item)
+                            }
+                            .contextMenu { itemContextMenu(for: item) }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    deleteEntry(item)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
                                 }
                             }
                         }
-                    }
-                } header: {
-                    HStack {
-                        Text("Contents")
-                        Spacer()
-                        Text("\(filteredItems.count) items")
-                            .font(.system(.caption2, design: .monospaced))
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .contentMargins(.bottom, 86, for: .scrollContent)
+            .listStyle(.plain)
+            .navigationDestination(for: String.self) { target in
+                FilzaBrowserView(startPath: target, sortField: sortField, ascending: ascending)
+            }
 
-            liquidGlassDock
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
+            filzaBottomBar
         }
-        .navigationTitle(folderTitle)
+        .navigationTitle(currentFolderTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: String.self) { destinationPath in
-            FilzaBrowserView(startPath: destinationPath)
-        }
-        .searchable(text: $searchQuery, prompt: "Filter items")
+        .searchable(text: $searchQuery, prompt: "Filter")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        newItemName = ""
-                        newItemInitialText = ""
-                        newItemKind = .file
-                    } label: {
-                        Label("New File", systemImage: "doc.badge.plus")
-                    }
-
-                    Button {
-                        newItemName = ""
-                        newItemInitialText = ""
-                        newItemKind = .folder
-                    } label: {
-                        Label("New Folder", systemImage: "folder.badge.plus")
-                    }
+                Button {
+                    showImporter = true
                 } label: {
-                    Image(systemName: "plus")
+                    Image(systemName: "square.and.arrow.down")
                 }
                 .buttonStyle(.glass)
 
                 Button {
-                    load(path: activePath)
+                    reloadCurrent()
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(.glass)
             }
         }
-        .sheet(item: $newItemKind) { kind in
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    switch bridge.importExternalFile(from: url, into: activePath) {
+                    case .success:
+                        reloadCurrent()
+                    case .failure(let err):
+                        alertMessage = err.localizedDescription
+                        showAlert = true
+                    }
+                }
+            case .failure(let err):
+                alertMessage = err.localizedDescription
+                showAlert = true
+            }
+        }
+        .sheet(isPresented: $showShareSheet) {
+            if let url = shareURL {
+                ShareActivityView(activityItems: [url])
+            }
+        }
+        .sheet(item: $infoTarget) { entry in
+            ItemInfoSheet(item: entry)
+        }
+        .sheet(item: $renameTarget) { entry in
             NavigationStack {
                 Form {
-                    Section(kind == .file ? "New File" : "New Folder") {
-                        TextField(kind == .file ? "notes.txt" : "NewFolder", text: $newItemName)
+                    Section("New Name") {
+                        TextField("Name", text: $renameDraft)
                             .font(.system(.body, design: .monospaced))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
-                    if kind == .file {
-                        Section("Initial Content (Optional)") {
-                            TextEditor(text: $newItemInitialText)
-                                .font(.system(.footnote, design: .monospaced))
-                                .frame(minHeight: 120)
-                        }
-                    }
                 }
-                .navigationTitle(kind == .file ? "Create File" : "Create Folder")
+                .navigationTitle("Rename")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Cancel") { newItemKind = nil }
+                        Button("Cancel") { renameTarget = nil }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Create") {
-                            create(kind: kind)
-                            newItemKind = nil
+                        Button("Save") {
+                            switch bridge.renameItem(item: entry, newName: renameDraft) {
+                            case .success:
+                                renameTarget = nil
+                                reloadCurrent()
+                            case .failure(let err):
+                                alertMessage = err.localizedDescription
+                                showAlert = true
+                            }
                         }
                         .buttonStyle(.glassProminent)
                     }
                 }
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.medium])
         }
         .sheet(isPresented: $showConsole) {
             ShimConsoleSheet()
         }
-        .alert("Filza Glass", isPresented: $showAlert) {
+        .alert("Filza", isPresented: $showAlert) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(alertMessage)
         }
         .onAppear {
-            load(path: activePath)
+            reloadCurrent()
         }
     }
 
-    private var folderTitle: String {
+    @ViewBuilder
+    private func itemContextMenu(for item: FileItem) -> some View {
+        Button {
+            exportAndShare(item: item)
+        } label: {
+            Label("Share", systemImage: "square.and.arrow.up")
+        }
+
+        Button {
+            exportAndShare(item: item)
+        } label: {
+            Label("Export", systemImage: "arrow.up.doc")
+        }
+
+        Divider()
+
+        Button {
+            bridge.stageClipboard(item: item, operation: .copy)
+        } label: {
+            Label("Copy", systemImage: "doc.on.doc")
+        }
+
+        Button {
+            bridge.stageClipboard(item: item, operation: .move)
+        } label: {
+            Label("Move", systemImage: "arrow.right.doc.on.clipboard")
+        }
+
+        Button {
+            renameDraft = item.name
+            renameTarget = item
+        } label: {
+            Label("Rename", systemImage: "pencil")
+        }
+
+        Button {
+            infoTarget = item
+        } label: {
+            Label("Info", systemImage: "info.circle")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            deleteEntry(item)
+        } label: {
+            Label("Delete", systemImage: "trash")
+        }
+    }
+
+    private var currentFolderTitle: String {
         let last = activePath.split(separator: "/").last.map(String.init)
         return (last?.isEmpty == false) ? last! : "/"
     }
 
-    private var liquidGlassDock: some View {
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 10) {
+    private var sortBar: some View {
+        HStack {
+            ForEach(SortField.allCases, id: \.self) { field in
                 Button {
-                    newItemName = ""
-                    newItemInitialText = ""
-                    newItemKind = .file
+                    if sortField == field {
+                        ascending.toggle()
+                    } else {
+                        sortField = field
+                        ascending = true
+                    }
                 } label: {
-                    Label("+ File", systemImage: "doc.badge.plus")
-                        .font(.caption.weight(.medium))
+                    HStack(spacing: 3) {
+                        Text(field.rawValue)
+                        Image(systemName: sortField == field && !ascending ? "chevron.down" : "chevron.up")
+                            .font(.caption2)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(sortField == field ? .blue : .secondary)
                 }
-                .buttonStyle(.glass)
-
-                Button {
-                    bridge.refreshIdentity()
-                    showIdentityCard.toggle()
-                } label: {
-                    Label("ID", systemImage: "person.badge.key")
-                        .font(.caption.weight(.medium))
-                }
-                .buttonStyle(.glass)
-
-                Button {
-                    showConsole = true
-                } label: {
-                    Label("Log (\(bridge.logs.count))", systemImage: "terminal")
-                        .font(.caption.weight(.medium))
-                }
-                .buttonStyle(.glass)
-
-                Button {
-                    load(path: "/private/var/mobile/Library")
-                } label: {
-                    Label("Library", systemImage: "folder.badge.gearshape")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.plain)
+                if field != .size { Spacer() }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .glassEffect(.regular.interactive(), in: .capsule)
         }
     }
 
-    private func quickPathChip(_ label: String, path: String) -> some View {
-        Button(label) {
-            pathInput = path
-            load(path: path)
+    private var filzaBottomBar: some View {
+        GlassEffectContainer(spacing: 12) {
+            HStack {
+                Button {
+                    showImporter = true
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                }
+                Spacer()
+                Button {
+                    showConsole = true
+                } label: {
+                    Image(systemName: "terminal")
+                }
+                Spacer()
+                if bridge.clipboard != nil {
+                    Button {
+                        pasteHere()
+                    } label: {
+                        Image(systemName: "doc.on.clipboard")
+                    }
+                    Spacer()
+                }
+                Button {
+                    reloadCurrent()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                Spacer()
+                Button {
+                    let target = bridge.normalizePath("/private/var/mobile/Library")
+                    pathInput = target
+                    load(path: target)
+                } label: {
+                    Image(systemName: "folder.badge.gearshape")
+                }
+            }
+            .font(.title3)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
         }
-        .buttonStyle(.glass)
-        .controlSize(.small)
     }
 
     private func filzaRow(_ item: FileItem) -> some View {
         HStack(spacing: 12) {
             Image(systemName: item.systemIcon)
-                .font(.title3)
+                .font(.title2)
                 .foregroundStyle(item.opensAsFolder ? .blue : .orange)
-                .frame(width: 28)
+                .frame(width: 30)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Text(item.name)
-                        .font(.system(.body, design: .default))
-                        .lineLimit(1)
-
-                    if item.isLink {
-                        Image(systemName: "arrowshape.turn.up.right.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .font(.body)
+                    .lineLimit(1)
 
                 HStack(spacing: 8) {
                     Text(item.modeString)
-                    Text("\(item.uid):\(item.gid)")
                     if !item.opensAsFolder {
                         Text(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))
                     }
                 }
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(.secondary)
-
-                if item.isLink && !item.linkTarget.isEmpty {
-                    Text("-> \(item.linkTarget)")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
             }
+
+            Spacer()
+
+            Button {
+                infoTarget = item
+            } label: {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(.blue)
+            }
+            .buttonStyle(.plain)
         }
         .padding(.vertical, 3)
     }
 
-    private func navigateToInput() {
-        let normalized = bridge.normalizePath(pathInput)
-        pathInput = normalized
-        load(path: normalized)
+    private func navigateInput() {
+        let clean = bridge.normalizePath(pathInput)
+        pathInput = clean
+        load(path: clean)
+    }
+
+    private func reloadCurrent() {
+        load(path: activePath)
     }
 
     private func load(path: String) {
-        let result = bridge.grantAndList(path: path)
-        activePath = result.resolvedPath
-        pathInput = result.resolvedPath
-        items = result.items
-        statusBanner = result.statusText
+        let res = bridge.grantAndList(path: path)
+        activePath = res.resolvedPath
+        pathInput = res.resolvedPath
+        items = res.items
+        statusLine = res.statusText
     }
 
-    private func create(kind: NewItemKind) {
-        let res: Result<String, ShimError>
-        switch kind {
-        case .file:
-            res = bridge.createFile(in: activePath, name: newItemName, initialContent: newItemInitialText)
-        case .folder:
-            res = bridge.createFolder(in: activePath, name: newItemName)
-        }
-        switch res {
+    private func pasteHere() {
+        switch bridge.pasteClipboard(into: activePath) {
         case .success:
-            load(path: activePath)
+            reloadCurrent()
         case .failure(let err):
             alertMessage = err.localizedDescription
             showAlert = true
         }
     }
 
-    private func remove(item: FileItem) {
+    private func exportAndShare(item: FileItem) {
+        switch bridge.exportItemToTemp(item: item) {
+        case .success(let url):
+            shareURL = url
+            showShareSheet = true
+        case .failure(let err):
+            alertMessage = err.localizedDescription
+            showAlert = true
+        }
+    }
+
+    private func deleteEntry(_ item: FileItem) {
         switch bridge.deleteItem(at: item.path) {
         case .success:
-            load(path: activePath)
+            reloadCurrent()
         case .failure(let err):
             alertMessage = err.localizedDescription
             showAlert = true
         }
     }
+}
+
+struct ShareActivityView: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
