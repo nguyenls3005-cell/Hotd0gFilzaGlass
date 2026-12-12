@@ -71,54 +71,45 @@ jobs:
           echo "SRC_PATH=$SRC_PATH" >> "$GITHUB_ENV"
           echo "BRIDGE_HEADER=$BRIDGE_HEADER" >> "$GITHUB_ENV"
 
-          SRC_PATH="$SRC_PATH" BRIDGE_HEADER="$BRIDGE_HEADER" python3 - <<'PY'
-          import os
+          cat > project.yml <<EOF
+name: Hotd0gFilzaGlass
+options:
+  bundleIdPrefix: com.hotd0g
+  deploymentTarget:
+    iOS: "26.0"
+  generateEmptyDirectories: true
 
-          src_path = os.environ["SRC_PATH"]
-          bridge_header = os.environ["BRIDGE_HEADER"]
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    SWIFT_VERSION: "6.0"
+    CLANG_ENABLE_MODULES: "YES"
 
-          spec = f"""name: Hotd0gFilzaGlass
-          options:
-            bundleIdPrefix: com.hotd0g
-            deploymentTarget:
-              iOS: "26.0"
-            generateEmptyDirectories: true
+targets:
+  Hotd0gFilzaGlass:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: ${SRC_PATH}
+        excludes:
+          - "**/.DS_Store"
+          - ".github/**"
+          - "*.xcodeproj/**"
+          - "*.xcarchive/**"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hotd0g.filzaglass
+        SWIFT_OBJC_BRIDGING_HEADER: ${BRIDGE_HEADER}
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: "YES"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+EOF
 
-          settings:
-            base:
-              IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-              SWIFT_VERSION: "6.0"
-              CLANG_ENABLE_MODULES: "YES"
-
-          targets:
-            Hotd0gFilzaGlass:
-              type: application
-              platform: iOS
-              deploymentTarget: "26.0"
-              sources:
-                - path: {src_path}
-                  excludes:
-                    - "**/.DS_Store"
-                    - ".github/**"
-                    - "*.xcodeproj/**"
-                    - "*.xcarchive/**"
-              settings:
-                base:
-                  PRODUCT_BUNDLE_IDENTIFIER: com.hotd0g.filzaglass
-                  SWIFT_OBJC_BRIDGING_HEADER: {bridge_header}
-                  CODE_SIGN_STYLE: Automatic
-                  DEVELOPMENT_TEAM: ""
-                  GENERATE_INFOPLIST_FILE: "YES"
-                  INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
-                  INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
-                  INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-          """
-
-          lines = [line[10:] if line.startswith("          ") else line.lstrip() for line in spec.strip("\n").splitlines()]
-          with open("project.yml", "w", encoding="utf-8") as f:
-              f.write("\n".join(lines) + "\n")
-          PY
-
+          cat project.yml
           xcodegen generate --spec project.yml
           test -d Hotd0gFilzaGlass.xcodeproj
 
