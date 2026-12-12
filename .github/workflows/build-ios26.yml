@@ -57,13 +57,19 @@ jobs:
 
           if [ "$(basename "$BRIDGE_DIR")" = "Bridge" ] && [ -n "$PARENT_DIR" ] && [ "$PARENT_DIR" != "." ]; then
             SRC_PATH="$PARENT_DIR"
-            BRIDGE_HEADER="$PARENT_DIR/Bridge/Hotd0gFilzaGlass-Bridging-Header.h"
+            BRIDGE_HEADER="$PARENT_DIR/Bridge/Hotd0gBrowser-Bridging-Header.h"
+            if [ ! -f "$BRIDGE_HEADER" ]; then
+              BRIDGE_HEADER="$PARENT_DIR/Bridge/Hotd0gFilzaGlass-Bridging-Header.h"
+            fi
           elif [ "$(basename "$BRIDGE_DIR")" = "Bridge" ]; then
             SRC_PATH="."
-            BRIDGE_HEADER="Bridge/Hotd0gFilzaGlass-Bridging-Header.h"
+            BRIDGE_HEADER="Bridge/Hotd0gBrowser-Bridging-Header.h"
+            if [ ! -f "$BRIDGE_HEADER" ]; then
+              BRIDGE_HEADER="Bridge/Hotd0gFilzaGlass-Bridging-Header.h"
+            fi
           else
             SRC_PATH="$BRIDGE_DIR"
-            BRIDGE_HEADER="$BRIDGE_DIR/Hotd0gFilzaGlass-Bridging-Header.h"
+            BRIDGE_HEADER="$BRIDGE_DIR/Hotd0gBrowser-Bridging-Header.h"
           fi
 
           echo "SRC_PATH=$SRC_PATH"
@@ -107,7 +113,6 @@ jobs:
             '        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"' \
             > project.yml
 
-          cat project.yml
           xcodegen generate --spec project.yml
           test -d Hotd0gFilzaGlass.xcodeproj
 
