@@ -20,6 +20,19 @@ struct FileItem: Identifiable, Hashable {
         isDir || linkIsDir
     }
 
+    var systemIcon: String {
+        if opensAsFolder { return "folder.fill" }
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "plist": return "list.bullet.rectangle.portrait"
+        case "json", "xml", "yaml", "yml": return "curlybraces"
+        case "db", "sqlite", "sqlite3": return "cylinder"
+        case "log", "txt", "md", "sh", "conf", "cfg": return "doc.text"
+        case "png", "jpg", "jpeg", "webp", "heic": return "photo"
+        default: return "doc"
+        }
+    }
+
     init(dict: [AnyHashable: Any]) {
         let p = dict["path"] as? String ?? ""
         self.id = p.isEmpty ? UUID().uuidString : p
@@ -73,14 +86,15 @@ final class ShimBridge: ObservableObject {
         controlSummary = res["control"] as? String ?? (connected ? "ok" : "failed")
     }
 
-    func grantAndList(path: String) -> (resolvedPath: String, items: [FileItem], statusText: String) {
+    @discardableResult
+    func grantAccess(for path: String) -> (granted: Bool, resolvedPath: String, route: String) {
         ensureConnected()
         let target = normalizePath(path)
 
         let fidRes = hd_fid_grant(target) as? [AnyHashable: Any] ?? [:]
         var resolved = (fidRes["resolved"] as? String) ?? ""
         var granted = fidRes["ok"] as? Bool ?? false
-        var routeUsed = "fid="
+        var route = "fid="
 
         if resolved.isEmpty || !granted {
             let directRes = hd_grant(target) as? [AnyHashable: Any] ?? [:]
@@ -89,7 +103,7 @@ final class ShimBridge: ObservableObject {
             }
             if directRes["ok"] as? Bool == true {
                 granted = true
-                routeUsed = "bookmark"
+                route = "bookmark"
             }
         } else {
             resolved = normalizePath(resolved)
@@ -98,16 +112,20 @@ final class ShimBridge: ObservableObject {
         if resolved.isEmpty {
             resolved = target
         }
+        return (granted, resolved, route)
+    }
 
-        let listRes = hd_list(resolved) as? [AnyHashable: Any] ?? [:]
+    func grantAndList(path: String) -> (resolvedPath: String, items: [FileItem], statusText: String) {
+        let g = grantAccess(for: path)
+        let listRes = hd_list(g.resolvedPath) as? [AnyHashable: Any] ?? [:]
         let listOk = listRes["ok"] as? Bool ?? false
         let rawList = listRes["entries"] as? [[AnyHashable: Any]] ?? []
         let items = rawList.map(FileItem.init)
         let errnoNum = (listRes["errnoValue"] as? NSNumber)?.intValue ?? 0
 
-        let statusText = "[\(routeUsed)] grant=\(granted) list=\(listOk) entries=\(items.count)" +
+        let statusText = "[\(g.route)] grant=\(g.granted) list=\(listOk) items=\(items.count)" +
             (listOk ? "" : " errno=\(errnoNum)")
-        return (resolved, items, statusText)
+        return (g.resolvedPath, items, statusText)
     }
 
     func readChunk(path: String, offset: UInt64, maxBytes: UInt64) -> (data: Data, totalSize: UInt64, errno: Int?) {
@@ -119,6 +137,82 @@ final class ShimBridge: ObservableObject {
         }
         let code = (res["errnoValue"] as? NSNumber)?.intValue ?? -1
         return (Data(), total, code)
+    }
+
+    func readEntireFile(path: String, maxCap: UInt64 = 1_048_576) -> (data: Data, totalSize: UInt64, error: String?) {
+        let first = readChunk(path: path, offset: 0, maxBytes: maxCap)
+        if let code = first.errno {
+            return (Data(), first.totalSize, "Read failed (errno=\(code))")
+        }
+        return (first.data, first.totalSize, nil)
+    }
+
+    func createFile(in directory: String, name: String, initialContent: String = "") -> Result<String, String> {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanName.contains("/") else {
+            return .failure("Enter a valid file name without slashes.")
+        }
+        let g = grantAccess(for: directory)
+        let fullPath = (g.resolvedPath as NSString).appendingPathComponent(cleanName)
+        let data = Data(initialContent.utf8)
+        do {
+            try data.write(to: URL(fileURLWithPath: fullPath), options: .atomic)
+            logs.append("[file] created \(fullPath) (\(data.count) B)")
+            return .success(fullPath)
+        } catch {
+            let msg = "Create file failed: \(error.localizedDescription)"
+            logs.append("[file] \(msg)")
+            return .failure(msg)
+        }
+    }
+
+    func createFolder(in directory: String, name: String) -> Result<String, String> {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanName.contains("/") else {
+            return .failure("Enter a valid folder name without slashes.")
+        }
+        let g = grantAccess(for: directory)
+        let fullPath = (g.resolvedPath as NSString).appendingPathComponent(cleanName)
+        do {
+            try FileManager.default.createDirectory(atPath: fullPath, withIntermediateDirectories: false)
+            logs.append("[dir] created \(fullPath)")
+            return .success(fullPath)
+        } catch {
+            let msg = "Create folder failed: \(error.localizedDescription)"
+            logs.append("[dir] \(msg)")
+            return .failure(msg)
+        }
+    }
+
+    func saveFileContent(path: String, content: String) -> Result<Int, String> {
+        let target = normalizePath(path)
+        let parent = (target as NSString).deletingLastPathComponent
+        _ = grantAccess(for: parent)
+        let data = Data(content.utf8)
+        do {
+            try data.write(to: URL(fileURLWithPath: target), options: .atomic)
+            logs.append("[save] wrote \(data.count) B to \(target)")
+            return .success(data.count)
+        } catch {
+            let msg = "Save failed: \(error.localizedDescription)"
+            logs.append("[save] \(msg)")
+            return .failure(msg)
+        }
+    }
+
+    func deleteItem(at path: String) -> Result<Void, String> {
+        let target = normalizePath(path)
+        let parent = (target as NSString).deletingLastPathComponent
+        _ = grantAccess(for: parent)
+        do {
+            try FileManager.default.removeItem(atPath: target)
+            logs.append("[delete] removed \(target)")
+            return .success(())
+        } catch {
+            let msg = "Delete failed: \(error.localizedDescription)"
+            logs.append("[delete] \(msg)")
+            return .failure(msg)
+        }
     }
 
     func refreshIdentity() {
