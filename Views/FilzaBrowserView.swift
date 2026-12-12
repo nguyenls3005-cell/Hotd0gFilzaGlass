@@ -11,6 +11,18 @@ struct FilzaBrowserView: View {
     @State private var showConsole = false
     @State private var showIdentityCard = false
 
+    @State private var newItemKind: NewItemKind? = nil
+    @State private var newItemName = ""
+    @State private var newItemInitialText = ""
+    @State private var alertMessage = ""
+    @State private var showAlert = false
+
+    enum NewItemKind: Identifiable {
+        case file
+        case folder
+        var id: String { self == .file ? "file" : "folder" }
+    }
+
     init(startPath: String = "/private/var/mobile/Library") {
         let clean = startPath.hasPrefix("/var/") ? "/private" + startPath : startPath
         _pathInput = State(initialValue: clean)
@@ -22,11 +34,24 @@ struct FilzaBrowserView: View {
         return items.filter { $0.name.localizedCaseInsensitiveContains(searchQuery) }
     }
 
+    private var pathComponents: [(title: String, fullPath: String)] {
+        let parts = activePath.split(separator: "/").map(String.init)
+        var result: [(String, String)] = [("/", "/")]
+        var running = ""
+        for part in parts {
+            running += "/" + part
+            result.append((part, running))
+        }
+        return result
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             List {
                 Section {
                     HStack(spacing: 8) {
+                        Image(systemName: "folder.badge.magnifyingglass")
+                            .foregroundStyle(.orange)
                         TextField("var/mobile/Library", text: $pathInput)
                             .font(.system(.footnote, design: .monospaced))
                             .textInputAutocapitalization(.never)
@@ -37,6 +62,26 @@ struct FilzaBrowserView: View {
                             navigateToInput()
                         }
                         .buttonStyle(.glassProminent)
+                        .controlSize(.small)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(Array(pathComponents.enumerated()), id: \.offset) { idx, crumb in
+                                if idx > 0 {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                Button(crumb.title) {
+                                    load(path: crumb.fullPath)
+                                }
+                                .font(.system(.caption, design: .monospaced))
+                                .buttonStyle(.glass)
+                                .controlSize(.mini)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
 
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -44,45 +89,76 @@ struct FilzaBrowserView: View {
                             quickPathChip("Library", path: "/private/var/mobile/Library")
                             quickPathChip("Preferences", path: "/private/var/mobile/Library/Preferences")
                             quickPathChip("Caches", path: "/private/var/mobile/Library/Caches")
-                            quickPathChip("Media", path: "/private/var/mobile/Media")
+                            quickPathChip("Mobile", path: "/private/var/mobile")
                         }
                         .padding(.vertical, 2)
                     }
                 } header: {
-                    Text("Path & Shortcuts")
+                    Text("Location")
                 }
 
                 if !statusBanner.isEmpty {
                     Section {
                         Text(statusBanner)
-                            .font(.system(.caption, design: .monospaced))
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
                 }
 
                 if showIdentityCard && !bridge.identityInfo.isEmpty {
-                    Section("Process Identity") {
+                    Section("Identity") {
                         Text(bridge.identityInfo)
-                            .font(.system(.caption, design: .monospaced))
+                            .font(.system(.caption2, design: .monospaced))
                             .textSelection(.enabled)
                     }
                 }
 
-                Section("Items (\(filteredItems.count))") {
-                    ForEach(filteredItems) { item in
-                        if item.opensAsFolder {
-                            NavigationLink(value: item.path) {
-                                filzaRow(item)
-                            }
-                        } else {
-                            NavigationLink(destination: FileDetailView(item: item)) {
-                                filzaRow(item)
+                Section {
+                    if filteredItems.isEmpty {
+                        ContentUnavailableView(
+                            "Empty or Restricted",
+                            systemImage: "folder",
+                            description: Text("No entries listed for \(activePath)")
+                        )
+                    } else {
+                        ForEach(filteredItems) { item in
+                            if item.opensAsFolder {
+                                NavigationLink(value: item.path) {
+                                    filzaRow(item)
+                                }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) {
+                                        remove(item: item)
+                                    } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
+                                }
+                            } else {
+                                NavigationLink(destination: FileDetailView(item: item)) {
+                                    filzaRow(item)
+                                }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) {
+                                        remove(item: item)
+                                    } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
+                                }
                             }
                         }
                     }
+                } header: {
+                    HStack {
+                        Text("Contents")
+                        Spacer()
+                        Text("\(filteredItems.count) items")
+                            .font(.system(.caption2, design: .monospaced))
+                    }
                 }
             }
-            .contentMargins(.bottom, 84, for: .scrollContent)
+            .listStyle(.insetGrouped)
+            .contentMargins(.bottom, 86, for: .scrollContent)
 
             liquidGlassDock
                 .padding(.horizontal, 16)
@@ -93,9 +169,30 @@ struct FilzaBrowserView: View {
         .navigationDestination(for: String.self) { destinationPath in
             FilzaBrowserView(startPath: destinationPath)
         }
-        .searchable(text: $searchQuery, prompt: "Filter files or folders")
+        .searchable(text: $searchQuery, prompt: "Filter items")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        newItemName = ""
+                        newItemInitialText = ""
+                        newItemKind = .file
+                    } label: {
+                        Label("New File", systemImage: "doc.badge.plus")
+                    }
+
+                    Button {
+                        newItemName = ""
+                        newItemInitialText = ""
+                        newItemKind = .folder
+                    } label: {
+                        Label("New Folder", systemImage: "folder.badge.plus")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.glass)
+
                 Button {
                     load(path: activePath)
                 } label: {
@@ -104,8 +201,47 @@ struct FilzaBrowserView: View {
                 .buttonStyle(.glass)
             }
         }
+        .sheet(item: $newItemKind) { kind in
+            NavigationStack {
+                Form {
+                    Section(kind == .file ? "New File" : "New Folder") {
+                        TextField(kind == .file ? "notes.txt" : "NewFolder", text: $newItemName)
+                            .font(.system(.body, design: .monospaced))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    if kind == .file {
+                        Section("Initial Content (Optional)") {
+                            TextEditor(text: $newItemInitialText)
+                                .font(.system(.footnote, design: .monospaced))
+                                .frame(minHeight: 120)
+                        }
+                    }
+                }
+                .navigationTitle(kind == .file ? "Create File" : "Create Folder")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") { newItemKind = nil }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Create") {
+                            create(kind: kind)
+                            newItemKind = nil
+                        }
+                        .buttonStyle(.glassProminent)
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $showConsole) {
             ShimConsoleSheet()
+        }
+        .alert("Filza Glass", isPresented: $showAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(alertMessage)
         }
         .onAppear {
             load(path: activePath)
@@ -120,6 +256,16 @@ struct FilzaBrowserView: View {
     private var liquidGlassDock: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 10) {
+                Button {
+                    newItemName = ""
+                    newItemInitialText = ""
+                    newItemKind = .file
+                } label: {
+                    Label("+ File", systemImage: "doc.badge.plus")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.glass)
+
                 Button {
                     bridge.refreshIdentity()
                     showIdentityCard.toggle()
@@ -162,19 +308,19 @@ struct FilzaBrowserView: View {
 
     private func filzaRow(_ item: FileItem) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: item.opensAsFolder ? "folder.fill" : "doc.plaintext")
+            Image(systemName: item.systemIcon)
                 .font(.title3)
                 .foregroundStyle(item.opensAsFolder ? .blue : .orange)
                 .frame(width: 28)
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Text(item.name)
                         .font(.system(.body, design: .default))
                         .lineLimit(1)
 
                     if item.isLink {
-                        Image(systemName: "link")
+                        Image(systemName: "arrowshape.turn.up.right.fill")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -189,9 +335,16 @@ struct FilzaBrowserView: View {
                 }
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(.secondary)
+
+                if item.isLink && !item.linkTarget.isEmpty {
+                    Text("-> \(item.linkTarget)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 
     private func navigateToInput() {
@@ -206,5 +359,32 @@ struct FilzaBrowserView: View {
         pathInput = result.resolvedPath
         items = result.items
         statusBanner = result.statusText
+    }
+
+    private func create(kind: NewItemKind) {
+        let res: Result<String, String>
+        switch kind {
+        case .file:
+            res = bridge.createFile(in: activePath, name: newItemName, initialContent: newItemInitialText)
+        case .folder:
+            res = bridge.createFolder(in: activePath, name: newItemName)
+        }
+        switch res {
+        case .success:
+            load(path: activePath)
+        case .failure(let msg):
+            alertMessage = msg
+            showAlert = true
+        }
+    }
+
+    private func remove(item: FileItem) {
+        switch bridge.deleteItem(at: item.path) {
+        case .success:
+            load(path: activePath)
+        case .failure(let msg):
+            alertMessage = msg
+            showAlert = true
+        }
     }
 }
