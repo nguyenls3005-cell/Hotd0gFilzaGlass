@@ -1,10 +1,12 @@
-name: Build Hotd0gFilzaGlass (XcodeGen + iOS 26)
+name: Build Hotd0gFilzaGlass
 
 on:
   push:
-    branches: [ "**" ]
+    branches:
+      - "**"
   pull_request:
-    branches: [ "**" ]
+    branches:
+      - "**"
   workflow_dispatch:
     inputs:
       configuration:
@@ -23,7 +25,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26 and verify SDKs
+      - name: Select Xcode and inspect SDK
         run: |
           set -euo pipefail
           if [ -d "/Applications/Xcode_26.6.app" ]; then
@@ -36,14 +38,14 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Locate source directory and generate project with XcodeGen
+      - name: Locate source files and generate project with XcodeGen
         run: |
           set -euo pipefail
           brew install xcodegen
 
           SHIM_H="$(find . -maxdepth 5 -name 'Hotd0gShim.h' -not -path './.git/*' | head -n 1)"
           if [ -z "$SHIM_H" ]; then
-            echo "ERROR: Hotd0gShim.h not found in repository"
+            echo "ERROR: Hotd0gShim.h not found"
             find . -maxdepth 4 -not -path './.git*'
             exit 1
           fi
@@ -69,53 +71,62 @@ jobs:
           echo "SRC_PATH=$SRC_PATH" >> "$GITHUB_ENV"
           echo "BRIDGE_HEADER=$BRIDGE_HEADER" >> "$GITHUB_ENV"
 
-          cat > project.yml <<EOF
-name: Hotd0gFilzaGlass
-options:
-  bundleIdPrefix: com.hotd0g
-  deploymentTarget:
-    iOS: "26.0"
-  generateEmptyDirectories: true
+          python3 - <<'PY'
+          import os
 
-settings:
-  base:
-    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-    SWIFT_VERSION: "6.0"
-    CLANG_ENABLE_MODULES: "YES"
+          src_path = os.environ["SRC_PATH"]
+          bridge_header = os.environ["BRIDGE_HEADER"]
 
-targets:
-  Hotd0gFilzaGlass:
-    type: application
-    platform: iOS
-    deploymentTarget: "26.0"
-    sources:
-      - path: ${SRC_PATH}
-        excludes:
-          - "**/.DS_Store"
-          - ".github/**"
-          - "*.xcodeproj/**"
-          - "*.xcarchive/**"
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.hotd0g.filzaglass
-        SWIFT_OBJC_BRIDGING_HEADER: ${BRIDGE_HEADER}
-        CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: ""
-        GENERATE_INFOPLIST_FILE: "YES"
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
-        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
-        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-EOF
+          spec = f"""name: Hotd0gFilzaGlass
+          options:
+            bundleIdPrefix: com.hotd0g
+            deploymentTarget:
+              iOS: "26.0"
+            generateEmptyDirectories: true
+
+          settings:
+            base:
+              IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+              SWIFT_VERSION: "6.0"
+              CLANG_ENABLE_MODULES: "YES"
+
+          targets:
+            Hotd0gFilzaGlass:
+              type: application
+              platform: iOS
+              deploymentTarget: "26.0"
+              sources:
+                - path: {src_path}
+                  excludes:
+                    - "**/.DS_Store"
+                    - ".github/**"
+                    - "*.xcodeproj/**"
+                    - "*.xcarchive/**"
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.hotd0g.filzaglass
+                  SWIFT_OBJC_BRIDGING_HEADER: {bridge_header}
+                  CODE_SIGN_STYLE: Automatic
+                  DEVELOPMENT_TEAM: ""
+                  GENERATE_INFOPLIST_FILE: "YES"
+                  INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
+                  INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+                  INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+          """
+
+          lines = [line[10:] if line.startswith("          ") else line.lstrip() for line in spec.strip("\n").splitlines()]
+          with open("project.yml", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
 
           xcodegen generate --spec project.yml
           test -d Hotd0gFilzaGlass.xcodeproj
 
-      - name: Build and archive unsigned iOS app
+      - name: Build and archive unsigned app
         env:
           CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
         run: |
           set -euo pipefail
-
           xcodebuild archive \
             -project Hotd0gFilzaGlass.xcodeproj \
             -scheme Hotd0gFilzaGlass \
@@ -129,10 +140,9 @@ EOF
             IPHONEOS_DEPLOYMENT_TARGET=26.0 \
             SWIFT_OBJC_BRIDGING_HEADER="$BRIDGE_HEADER"
 
-      - name: Package unsigned IPA
+      - name: Package IPA
         run: |
           set -euo pipefail
-
           APP_PATH="$(find "$RUNNER_TEMP/Hotd0gFilzaGlass.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)"
           if [ -z "$APP_PATH" ]; then
             echo "ERROR: No .app produced in archive"
