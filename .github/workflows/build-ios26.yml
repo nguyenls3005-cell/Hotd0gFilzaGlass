@@ -71,7 +71,7 @@ jobs:
           echo "SRC_PATH=$SRC_PATH" >> "$GITHUB_ENV"
           echo "BRIDGE_HEADER=$BRIDGE_HEADER" >> "$GITHUB_ENV"
 
-          python3 - <<'PY'
+          SRC_PATH="$SRC_PATH" BRIDGE_HEADER="$BRIDGE_HEADER" python3 - <<'PY'
           import os
 
           src_path = os.environ["SRC_PATH"]
